@@ -1,0 +1,81 @@
+name: Build IMT tipa
+
+# 公开仓库只放这个 workflow；源码在私有仓库里，用 SOURCE_TOKEN 拉取。
+# 产物推回私有仓库的 Releases（公开仓库里不落任何源码或安装包）。
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: '要编译的私有仓库分支/标签'
+        required: true
+        default: 'fila-dual-pane'
+      tag:
+        description: '发布到私有仓库的标签（留空则只编译不发 release）'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  tipa:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - name: Checkout private source
+        uses: actions/checkout@v4
+        with:
+          repository: WhyWhySeeYa/IMT
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          path: src
+
+      - name: Select newest Xcode
+        run: |
+          latest="$(find /Applications -maxdepth 1 -type d -name 'Xcode*.app' -print | sort -V | tail -n1)"
+          sudo xcode-select -s "$latest/Contents/Developer"
+          xcodebuild -version
+
+      - name: Install packaging tools
+        run: brew install ldid dpkg
+
+      - name: Check packaging inputs
+        working-directory: src
+        run: make check
+
+      - name: Compile iPhoneOS products
+        working-directory: src
+        run: make compile DERIVED_DATA="$RUNNER_TEMP/imt-derived"
+
+      - name: Package tipa
+        working-directory: src
+        run: |
+          make tipa DERIVED_DATA="$RUNNER_TEMP/imt-derived"
+          ls -la build/Packages/
+
+      - name: Upload tipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: imt-tipa
+          path: src/build/Packages/*.tipa
+          if-no-files-found: error
+
+      - name: Publish to private repo release
+        if: inputs.tag != ''
+        working-directory: src
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          version="$(make --no-print-directory print-version)"
+          tipa="build/Packages/IMT_${version}.tipa"
+          test -f "$tipa" || { echo "missing $tipa" >&2; ls build/Packages/; exit 1; }
+          shasum -a 256 "$tipa" > "$tipa.sha256"
+          if gh release view "$TAG" --repo WhyWhySeeYa/IMT >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo WhyWhySeeYa/IMT --clobber "$tipa" "$tipa.sha256"
+          else
+            gh release create "$TAG" --repo WhyWhySeeYa/IMT \
+              --title "IMT $version" \
+              --notes "IMT $version — dual-pane file manager (TrollStore tipa)" \
+              "$tipa" "$tipa.sha256"
+          fi
