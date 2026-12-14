@@ -33,16 +33,21 @@ jobs:
           set -euo pipefail
           log="$RUNNER_TEMP/imt-build.log"
           export DERIVED_DATA="$RUNNER_TEMP/imt-full"
-          for target in compile _packages-full; do
+          run_target() {
+            if [[ "$1" == regressions ]]; then
+              SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=3 swift test --package-path Packages/FilaKit \
+                --filter 'TrashTests|LocalFileBackendPreferencesTests|FileFormatTests' || return 1
+            else
+              make "$1" DERIVED_DATA="$DERIVED_DATA"
+            fi
+          }
+          for target in compile regressions _packages-full; do
             echo "IMT: $target"
-            if ! make "$target" DERIVED_DATA="$DERIVED_DATA" >"$log" 2>&1; then
+            if ! run_target "$target" >"$log" 2>&1; then
+              echo "::error::Failed stage: $target"
               python3 - "$log" <<'PY'
           import re,sys
           lines = open(sys.argv[1], errors='replace').read().splitlines()
-          for line in [l for l in lines if 'error:' in l.lower()][:15]:
-              match = re.search(r'([\w+.-]+\.swift:\d+:\d+: )?error: (.{1,180})', line)
-              if match and not re.search(r'https?:|token|password|secret', line, re.I):
-                  print('Diagnostic: '+match.group(0))
           # Only anonymous file indexes, line numbers and known categories
           # enter public annotations. No private code or paths are printed.
           import pathlib,subprocess
@@ -51,8 +56,8 @@ jobs:
           kinds = ['cannot find', 'cannot infer', 'cannot convert', 'missing argument', 'extra argument', 'inaccessible', 'has no member', 'must be declared', 'cannot override', 'requires that', 'ambiguous', 'incorrect argument', 'expected', 'cannot be used', 'nonisolated', 'explicit use of', 'is unavailable', 'does not conform', 'invalid redeclaration', 'is only available', 'missing import', 'actor-isolated', 'concurrency', 'was never mutated', 'no exact matches', 'could not resolve', 'provisioning', 'unresolved identifier', 'cannot call', 'cannot assign', 'could not build', 'requires explicit', 'call to', 'use of', 'not marked', 'type-check', 'initializer for conditional binding', 'argument type', 'must be called', 'cannot override', 'capture of']
           seen = set()
           for line in lines:
-              match = re.search(r'([\w+.-]+\.swift):(\d+):(\d+): error: (.+)',line)
-              if not match: continue
+              match = re.search(r'([\w+.-]+\.swift):(\d+):(\d+):\s*(?:error: )?(.+)',line)
+              if not match or not any(s in line for s in ['error:', 'Issue recorded', 'Expectation failed', '✘', 'failed at']): continue
               file,row,col,reason = match.groups()
               category = next((k for k in kinds if k in reason.lower()),'other')
               annotation = f'file {ids.get(file,-1)} row {int(row)} col {int(col)} ({category})'
