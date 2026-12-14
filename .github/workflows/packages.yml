@@ -43,6 +43,23 @@ jobs:
               match = re.search(r'([\w+.-]+\.swift:\d+:\d+: )?error: (.{1,180})', line)
               if match and not re.search(r'https?:|token|password|secret', line, re.I):
                   print('Diagnostic: '+match.group(0))
+          # Only anonymous file indexes, line numbers and known categories
+          # enter public annotations. No private code or paths are printed.
+          import pathlib,subprocess
+          files = sorted(subprocess.check_output(['git','ls-files','*.swift'],text=True).splitlines())
+          ids = {pathlib.Path(path).name: i for i,path in enumerate(files)}
+          kinds = ['cannot find', 'cannot infer', 'cannot convert', 'missing argument', 'extra argument', 'inaccessible', 'has no member', 'must be declared', 'cannot override', 'requires that', 'ambiguous', 'incorrect argument', 'expected', 'cannot be used', 'nonisolated', 'explicit use of', 'is unavailable', 'does not conform', 'invalid redeclaration', 'is only available', 'missing import', 'actor-isolated', 'concurrency', 'was never mutated', 'no exact matches', 'could not resolve', 'provisioning', 'unresolved identifier', 'cannot call', 'cannot assign', 'could not build', 'requires explicit', 'call to', 'use of', 'not marked', 'type-check', 'initializer for conditional binding', 'argument type', 'must be called', 'cannot override', 'capture of']
+          seen = set()
+          for line in lines:
+              match = re.search(r'([\w+.-]+\.swift):(\d+):(\d+): error: (.+)',line)
+              if not match: continue
+              file,row,col,reason = match.groups()
+              category = next((k for k in kinds if k in reason.lower()),'other')
+              annotation = f'file {ids.get(file,-1)} row {int(row)} col {int(col)} ({category})'
+              if annotation not in seen: print('::error::'+annotation)
+              seen.add(annotation)
+              if len(seen) >= 8: break
+          if not seen: print('::error::No location in Swift sources; inspect build environment')
           PY
               exit 1
             fi
