@@ -1,0 +1,69 @@
+name: IMT · Rootless + RootHide + TIPA
+on:
+  push:
+    branches: [imt-packages]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: imt-release
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'WhyWhySeeYa/IMT-Build' && github.ref == 'refs/heads/imt-packages'
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: WhyWhySeeYa/IMT
+          ref: imt-fila
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+      - name: Select Xcode 27.1
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          brew install ldid dpkg
+      - name: Compile and validate three packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/imt-build.log"
+          export DERIVED_DATA="$RUNNER_TEMP/imt-full"
+          for target in compile _packages-full; do
+            echo "IMT: $target"
+            if ! make "$target" DERIVED_DATA="$DERIVED_DATA" >"$log" 2>&1; then
+              python3 - "$log" <<'PY'
+          import re,sys
+          lines = open(sys.argv[1], errors='replace').read().splitlines()
+          for line in [l for l in lines if 'error:' in l.lower()][:15]:
+              match = re.search(r'([\w+.-]+\.swift:\d+:\d+: )?error: (.{1,180})', line)
+              if match and not re.search(r'https?:|token|password|secret', line, re.I):
+                  print('Diagnostic: '+match.group(0))
+          PY
+              exit 1
+            fi
+          done
+          cd build/Packages
+          version=$(make -s -C ../.. print-version)
+          files=("com.imt.app_${version}_iphoneos-arm64.deb" "com.imt.app_${version}_iphoneos-arm64e.deb" "IMT_${version}.tipa")
+          for package in "${files[@]}"; do test -s "$package"; done
+          shasum -a 256 "${files[@]}" > SHA256SUMS
+          shasum -a 256 -c SHA256SUMS
+      - name: Publish only to the private source repository
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          REPO: WhyWhySeeYa/IMT
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$REPO" --jq .private)" = true
+          version=$(make -s print-version)
+          sha=$(git rev-parse HEAD)
+          tag="imt-${version}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cd build/Packages
+          gh release create "$tag" --repo "$REPO" --target "$sha" --title "IMT $version · ${sha:0:7}" \
+            --notes 'Rootless: arm64 · RootHide: arm64e · TrollStore: TIPA' \
+            "com.imt.app_${version}_iphoneos-arm64.deb" "com.imt.app_${version}_iphoneos-arm64e.deb" "IMT_${version}.tipa" SHA256SUMS
